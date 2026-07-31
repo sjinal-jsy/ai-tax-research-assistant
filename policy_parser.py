@@ -10,6 +10,7 @@ from openai import OpenAI
 from pydantic import ValidationError
 
 from models import PolicyStructuredResult
+from ai_budget import guard_before_call, handle_ai_exception, register_ai_call
 
 
 def split_policy_paragraphs(text: str) -> List[Tuple[str, str]]:
@@ -143,6 +144,7 @@ def parse_policy_with_ai(
     )
 
     try:
+        guard_before_call()
         response = client.chat.completions.create(
             model=model,
             temperature=0,
@@ -152,7 +154,9 @@ def parse_policy_with_ai(
             ],
             response_format={"type": "json_object"},
         )
+        register_ai_call()
     except Exception as exc:  # noqa: BLE001
+        handle_ai_exception(exc)
         raise RuntimeError(f"AI API 调用失败：{exc}") from exc
 
     content = response.choices[0].message.content or ""
@@ -171,3 +175,31 @@ def load_sample_policy(path: str = "sample_policy.txt") -> str:
     """读取内置演示政策文本。"""
     with open(path, "r", encoding="utf-8") as f:
         return f.read()
+
+
+def structure_from_search_snippets(
+    snippets: List[Tuple[str, str]],
+    *,
+    api_key: str,
+    base_url: Optional[str] = None,
+    model: str = "gpt-4o-mini",
+) -> PolicyStructuredResult:
+    """
+    基于检索片段做轻量政策结构化（内部环节）。
+
+    snippets: [(来源标签, 文本), ...]
+    仅允许使用提供的片段，不得补充外部知识。
+    """
+    if not snippets:
+        return PolicyStructuredResult()
+
+    numbered_parts = []
+    for i, (label, text) in enumerate(snippets, start=1):
+        numbered_parts.append(f"[P{i}] 来源：{label}\n{text}")
+    numbered = "\n\n".join(numbered_parts)
+    return parse_policy_with_ai(
+        numbered,
+        api_key=api_key,
+        base_url=base_url,
+        model=model,
+    )

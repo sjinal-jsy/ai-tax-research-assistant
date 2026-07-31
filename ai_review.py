@@ -10,7 +10,8 @@ from typing import Any, Dict, List, Optional
 from openai import OpenAI
 from pydantic import ValidationError
 
-from models import ExpenseAIReviewResult, PolicyStructuredResult
+from models import ExpenseAIReviewResult, PolicyStructuredResult, TaxResearchMemo
+from ai_budget import guard_before_call, handle_ai_exception, register_ai_call
 
 # 简单进程内缓存，避免相同摘要重复调用
 _AI_CACHE: Dict[str, ExpenseAIReviewResult] = {}
@@ -94,6 +95,24 @@ def policy_context_for_ai(policy: Optional[PolicyStructuredResult]) -> str:
     return "\n".join(parts)
 
 
+def research_context_for_ai(memo: Optional[TaxResearchMemo]) -> str:
+    """将税务研究备忘录压缩为费用 AI 审核参考上下文。"""
+    if memo is None:
+        return "未提供参考研究备忘录。不得虚构政策条款。"
+    if memo.structured_policy_summary is not None:
+        base = policy_context_for_ai(memo.structured_policy_summary)
+    else:
+        base = f"研究事项：{memo.matter_summary}"
+    extra = [
+        base,
+        f"待补充资料：{'；'.join(memo.documents_to_supplement) or '未提取'}",
+        f"风险点：{'；'.join(r.risk_point for r in memo.risk_analysis) or '未提取'}",
+        f"初步结论（仅供风险提示）：{memo.preliminary_conclusion}",
+        "不得输出确定性税务结论；所有结果需人工复核。",
+    ]
+    return "\n".join(extra)
+
+
 def _make_client(
     api_key: str,
     base_url: Optional[str],
@@ -115,16 +134,24 @@ def analyze_expense_with_ai(
     base_url: Optional[str] = None,
     model: str = "gpt-4o-mini",
     timeout: float = 45.0,
+    research_memo: Optional[TaxResearchMemo] = None,
 ) -> ExpenseAIReviewResult:
     """分析单条费用摘要。失败时抛出异常，由调用方决定是否降级。"""
     if not api_key:
         raise ValueError("未配置 API Key")
 
-    fingerprint = (
-        hashlib.md5(policy.model_dump_json().encode("utf-8")).hexdigest()
-        if policy
-        else "none"
-    )
+    if research_memo is not None:
+        context = research_context_for_ai(research_memo)
+        fingerprint = hashlib.md5(
+            research_memo.model_dump_json().encode("utf-8")
+        ).hexdigest()
+    else:
+        context = policy_context_for_ai(policy)
+        fingerprint = (
+            hashlib.md5(policy.model_dump_json().encode("utf-8")).hexdigest()
+            if policy
+            else "none"
+        )
     key = _cache_key(summary, category, support, fingerprint)
     if key in _AI_CACHE:
         return _AI_CACHE[key]
@@ -134,23 +161,30 @@ def analyze_expense_with_ai(
         f"费用类别：{category}\n"
         f"费用摘要：{summary}\n"
         f"支持材料：{support}\n\n"
-        f"参考政策上下文：\n{policy_context_for_ai(policy)}\n\n"
+        f"参考研究/政策上下文：\n{context}\n\n"
         "请输出风险提示 JSON。review_required 必须为 true。"
     )
 
-    response = client.chat.completions.create(
-        model=model,
-        temperature=0,
-        messages=[
-            {"role": "system", "content": EXPENSE_SYSTEM_PROMPT},
-            {"role": "user", "content": user_prompt},
-        ],
-        response_format={"type": "json_object"},
-    )
+    guard_before_call()
+    try:
+        response = client.chat.completions.create(
+            model=model,
+            temperature=0,
+            messages=[
+                {"role": "system", "content": EXPENSE_SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+            response_format={"type": "json_object"},
+        )
+        register_ai_call()
+    except Exception as exc:  # noqa: BLE001
+        handle_ai_exception(exc)
+        raise
+
     content = response.choices[0].message.content or ""
     data = _extract_json_object(content)
     data["review_required"] = True  # 强制人工复核
-    if policy is None:
+    if policy is None and research_memo is None:
         data["policy_reference"] = []
 
     try:
@@ -170,6 +204,7 @@ def batch_analyze_expenses(
     base_url: Optional[str] = None,
     model: str = "gpt-4o-mini",
     max_items: int = 50,
+    research_memo: Optional[TaxResearchMemo] = None,
 ) -> Dict[int, ExpenseAIReviewResult]:
     """
     批量分析费用摘要。
@@ -189,9 +224,9 @@ def batch_analyze_expenses(
                 api_key=api_key,
                 base_url=base_url,
                 model=model,
+                research_memo=research_memo,
             )
         except Exception:  # noqa: BLE001
-            # 单条失败不影响其他记录
             continue
     return results
 
@@ -213,6 +248,7 @@ def generate_overall_suggestions(
     if not api_key:
         return default
     try:
+        guard_before_call()
         client = _make_client(api_key, base_url, timeout)
         response = client.chat.completions.create(
             model=model,
@@ -225,21 +261,29 @@ def generate_overall_suggestions(
                 },
             ],
         )
+        register_ai_call()
         text = (response.choices[0].message.content or "").strip()
         return text or default
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        handle_ai_exception(exc)
         return default
 
 
 def get_env_ai_config() -> Dict[str, Optional[str]]:
-    """从环境变量读取 AI 配置。"""
+    """从环境变量读取 AI 配置（兼容 OPENAI_* 与 DASHSCOPE_API_KEY）。"""
     import os
 
     from dotenv import load_dotenv
 
     load_dotenv()
+    api_key = (
+        os.getenv("OPENAI_API_KEY")
+        or os.getenv("DASHSCOPE_API_KEY")
+        or ""
+    )
     return {
-        "api_key": os.getenv("OPENAI_API_KEY") or "",
-        "base_url": os.getenv("OPENAI_BASE_URL") or None,
-        "model": os.getenv("OPENAI_MODEL") or "gpt-4o-mini",
+        "api_key": api_key,
+        "base_url": os.getenv("OPENAI_BASE_URL")
+        or "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "model": os.getenv("OPENAI_MODEL") or "qwen3.7-plus",
     }

@@ -1,0 +1,89 @@
+{
+  "disclaimer": "以下检索语料仅用于软件功能演示，并非对现行有效税收政策的完整摘录，不构成法律依据。",
+  "items": [
+    {
+      "title": "财政部 税务总局 科技部关于完善研究开发费用税前加计扣除政策的通知（演示摘要）",
+      "url": "https://www.chinatax.gov.cn/demo/caishui-2015-119",
+      "snippet": "企业开展研发活动中实际发生的研发费用，未形成无形资产计入当期损益的，在按规定据实扣除的基础上，可再按一定比例在税前加计扣除。人员人工费用包括直接从事研发活动人员的工资薪金、基本养老保险费、基本医疗保险费、失业保险费、工伤保险费、生育保险费和住房公积金，以及外聘研发人员的劳务费用。",
+      "source_name": "国家税务总局网站（演示镜像）",
+      "source_grade": "A",
+      "source_category": "部门规范性文件（演示）",
+      "published_date": "2015-11-02",
+      "document_number": "财税〔2015〕119号（演示）",
+      "issuing_authority": "财政部、国家税务总局、科技部（演示）",
+      "keywords": ["研发费用", "加计扣除", "人员人工费用", "企业所得税"]
+    },
+    {
+      "title": "国家税务总局关于研发费用税前加计扣除归集范围有关问题的公告（演示摘要）",
+      "url": "https://www.chinatax.gov.cn/demo/announcement-2017-40",
+      "snippet": "直接从事研发活动人员包括研究人员、技术人员、辅助人员。企业应明确研发费用的核算要求，对研发费用和生产经营费用分别核算，准确、合理归集各项费用支出。对研发活动与生产活动共用的人员、仪器设备等，应有合理的分配方法，并保留相关证明材料。",
+      "source_name": "国家税务总局（演示镜像）",
+      "source_grade": "A",
+      "source_category": "税务规范性文件（演示）",
+      "published_date": "2017-09-01",
+      "document_number": "国家税务总局公告2017年第40号（演示）",
+      "issuing_authority": "国家税务总局（演示）",
+      "keywords": ["研发费用", "归集范围", "共用人员", "分配", "加计扣除"]
+    },
+    {
+      "title": "研发费用加计扣除政策执行指引（演示摘要）",
+      "url": "https://www.chinatax.gov.cn/demo/rd-deduction-guide",
+      "snippet": "企业应做好资料归集与留存备查，包括研发项目计划书、人员名单、工时记录、费用分配说明、合同与发票等。对同时从事研发与生产经营的人员，需按实际工时或其他合理方法分配工资费用。",
+      "source_name": "国家税务总局政策解读（演示）",
+      "source_grade": "B",
+      "source_category": "官方解释或征管口径（演示）",
+      "published_date": "2021-01-01",
+      "document_number": null,
+      "issuing_authority": "国家税务总局（演示）",
+      "keywords": ["工时记录", "留存备查", "工资分配", "研发人员"]
+    },
+    {
+      "title": "某市税务局公开答复：兼任研发与经营人员费用如何归集（演示案例）",
+      "url": "https://beijing.chinatax.gov.cn/demo/qa-rd-shared-staff",
+      "snippet": "答复口径（演示）：对同时参与研发和日常经营的人员，企业应提供可验证的工时记录或任务分配依据，按合理方法划分计入研发费用的比例；无法合理划分的，不得随意全额计入研发费用。本答复不构成普遍适用的法律依据。",
+      "source_name": "地方税务机关公开答复（演示）",
+      "source_grade": "B",
+      "source_category": "地方税务机关公开答复（演示）",
+      "published_date": "2023-06-15",
+      "document_number": null,
+      "issuing_authority": "演示市税务局（演示）",
+      "keywords": ["北京", "兼任", "工时", "研发费用", "公开答复"]
+    },
+    {
+      "title": "某法院公开裁判文书：研发费用加计扣除争议（演示摘要）",
+      "url": "https://wenshu.court.gov.cn/demo/rd-case-001",
+      "snippet": "裁判文书（演示）显示，争议焦点包括费用与研发活动的直接关联性、分配方法是否合理及证据是否充分。裁判结果仅对个案有效，不具有普遍约束力。",
+      "source_name": "中国裁判文书网（演示）",
+      "source_grade": "C",
+      "source_category": "法院裁判文书（演示）",
+      "published_date": "2022-11-20",
+      "document_number": null,
+      "issuing_authority": null,
+      "keywords": ["裁判", "研发费用", "加计扣除", "证据"]
+    },
+    {
+      "title": "某会计师事务所：研发人员工资归集实务提示（演示文章）",
+      "url": "https://example-cpa.com/demo/rd-payroll-tips",
+      "snippet": "专业机构文章（演示）提示：建议建立工时台账、岗位说明和分配底稿。本文仅为实务经验分享，不属于法律依据。",
+      "source_name": "会计师事务所文章（演示）",
+      "source_grade": "D",
+      "source_category": "专业机构文章（演示）",
+      "published_date": "2024-03-01",
+      "document_number": null,
+      "issuing_authority": null,
+      "keywords": ["事务所", "工时台账", "实务", "研发人员工资"]
+    },
+    {
+      "title": "普通网络转载：研发费用加计扣除常见问题（演示）",
+      "url": "https://example-blog.com/demo/rd-faq",
+      "snippet": "网络文章（演示）汇总了若干常见问题，来源未经官方确认，仅可作线索参考，不得作为法律依据。",
+      "source_name": "普通网络文章（演示）",
+      "source_grade": "E",
+      "source_category": "普通网络文章（演示）",
+      "published_date": null,
+      "document_number": null,
+      "issuing_authority": null,
+      "keywords": ["常见问题", "加计扣除", "博客"]
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 """
-AI 辅助税收政策整理与研发费用风险检查器
+AI税务研究与风险分析助手
 Streamlit 主应用入口。
 """
 
@@ -17,41 +17,54 @@ from ai_review import (
     generate_overall_suggestions,
     get_env_ai_config,
 )
-from models import ExpenseRiskResult, PolicyStructuredResult, max_risk_level
-from policy_parser import (
-    format_numbered_policy,
-    load_sample_policy,
-    parse_policy_with_ai,
-    split_policy_paragraphs,
+from ai_budget import get_budget_status
+from models import (
+    ExpenseRiskResult,
+    PolicyStructuredResult,
+    TaxCaseInput,
+    TaxResearchMemo,
+    max_risk_level,
 )
 from report_exporter import (
     build_result_dataframe,
     compute_metrics,
-    export_policy_to_excel,
-    export_policy_to_json,
+    export_research_memo_excel,
+    export_research_memo_json,
     export_risk_report_excel,
 )
 from rules import check_required_columns, run_rule_checks
+from tax_research import load_sample_case, memo_to_policy_bridge, run_tax_research
 
 DISCLAIMER = (
-    "本工具仅用于税收政策信息整理、内部资料完整性检查及风险提示，"
-    "不构成税务申报、法律意见或专业税务建议，所有结果均需人工复核。"
+    "本工具仅用于政策检索、公开案例整理和税务风险初步分析，"
+    "不构成纳税申报、法律意见或专业税务建议。"
+    "政策有效性、事实完整性和最终处理方案均需人工复核。"
 )
 
 SENSITIVE_HINT = (
     "请勿上传真实敏感数据、真实发票号码、真实身份证或企业机密。"
-    "演示请使用 sample 文件或自行脱敏后的模拟数据。"
+    "演示请使用内置案例或自行脱敏后的模拟数据。"
+)
+
+SOURCE_GRADE_HELP = (
+    "来源等级：A 法律法规/财政部税务总局等官方文件；"
+    "B 地方税务机关公开答复或官方案例；"
+    "C 裁判文书/行政处罚公开信息；"
+    "D 专业机构文章（非法律依据）；"
+    "E 普通网络文章（仅线索）。系统优先展示 A/B 级。"
 )
 
 
 def init_session_state() -> None:
     defaults: Dict[str, Any] = {
-        "policy_result": None,
-        "policy_paragraphs": [],
-        "policy_raw_text": "",
+        "research_memo": None,
+        "fact_gaps": None,
+        "search_hits": [],
+        "policy_result": None,  # Tab2 联动用结构化摘要
         "expense_result_df": None,
         "expense_metrics": None,
         "overall_suggestions": "",
+        "case_form": None,
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -92,7 +105,6 @@ def read_uploaded_table(uploaded_file) -> pd.DataFrame:
 
     if df is None or df.empty:
         raise ValueError("工作表为空或没有有效数据行")
-    # 去除全空行
     df = df.dropna(how="all")
     if df.empty:
         raise ValueError("工作表为空或没有有效数据行")
@@ -100,168 +112,157 @@ def read_uploaded_table(uploaded_file) -> pd.DataFrame:
     return df.reset_index(drop=True)
 
 
+def render_ai_budget_caption() -> None:
+    used, limit, stopped, reason = get_budget_status()
+    if stopped:
+        st.error(reason or "AI 调用已停止（额度或会话上限）。")
+    elif limit > 0:
+        st.caption(f"本会话 AI 调用：{used}/{limit}（达到上限后自动停止，避免刷完免费额度）")
+
+
 def render_footer() -> None:
     st.markdown("---")
     st.caption(DISCLAIMER)
 
 
-def tab_policy() -> None:
-    st.subheader("税收政策整理")
-    st.info(SENSITIVE_HINT)
+def _render_research_memo(memo: TaxResearchMemo) -> None:
+    st.markdown("## 税务研究备忘录")
 
-    source = st.radio(
-        "政策输入方式",
-        ["粘贴政策原文", "上传 TXT 文件", "使用内置演示政策"],
-        horizontal=True,
+    if memo.used_demo_corpus:
+        st.warning(memo.search_note or "本次使用了演示检索语料，仅用于功能演示。")
+    else:
+        st.info(memo.search_note or f"检索日期：{memo.retrieval_date}")
+
+    st.markdown("### 一、事项摘要")
+    st.write(memo.matter_summary)
+
+    st.markdown("### 二、关键事实")
+    if memo.insufficient_info_notice:
+        st.warning(memo.insufficient_info_notice)
+    fact_df = pd.DataFrame(
+        [
+            {
+                "事项": f.item,
+                "已知情况": f.known_status,
+                "是否需补充": "是" if f.need_supplement else "否",
+            }
+            for f in memo.key_facts
+        ]
     )
+    if not fact_df.empty:
+        st.dataframe(fact_df, use_container_width=True)
+    else:
+        st.write("未提取到关键事实。")
 
-    policy_text = ""
-    if source == "粘贴政策原文":
-        policy_text = st.text_area(
-            "请粘贴政策原文（演示文本即可）",
-            height=260,
-            placeholder="请粘贴文本……",
+    st.markdown("### 三、适用政策")
+    st.caption(SOURCE_GRADE_HELP)
+    if memo.applicable_policies:
+        policy_df = pd.DataFrame(
+            [
+                {
+                    "政策名称": p.policy_name,
+                    "发文机关": p.issuing_authority or "",
+                    "文号": p.document_number or "",
+                    "发布日期": p.publication_date or "",
+                    "生效状态": p.effective_status,
+                    "相关条款摘要": p.clause_summary,
+                    "适用关联": p.relevance,
+                    "来源等级": p.source_grade,
+                    "来源类别": p.source_category,
+                    "原始链接": p.source_url,
+                    "检索日期": p.retrieval_date,
+                    "演示语料": "是" if p.is_demo else "否",
+                }
+                for p in memo.applicable_policies
+            ]
         )
-    elif source == "上传 TXT 文件":
-        uploaded = st.file_uploader("上传 TXT", type=["txt"])
-        if uploaded is not None:
-            try:
-                raw = uploaded.read()
-                if not raw:
-                    st.error("上传文件为空")
-                else:
-                    for enc in ("utf-8-sig", "utf-8", "gbk"):
-                        try:
-                            policy_text = raw.decode(enc)
-                            break
-                        except UnicodeDecodeError:
-                            continue
-                    else:
-                        st.error("无法识别 TXT 编码，请使用 UTF-8")
-            except Exception as exc:  # noqa: BLE001
-                st.error(f"读取文件失败：{exc}")
+        st.dataframe(policy_df, use_container_width=True)
+        for p in memo.applicable_policies:
+            if p.source_grade in {"D", "E"}:
+                st.caption(f"注意：【{p.policy_name}】为 {p.source_grade} 级来源，非法律依据。")
     else:
-        try:
-            policy_text = load_sample_policy()
-            st.success("已加载 sample_policy.txt（演示用模拟政策）")
-            with st.expander("预览演示政策", expanded=False):
-                st.text(policy_text)
-        except Exception as exc:  # noqa: BLE001
-            st.error(f"读取演示政策失败：{exc}")
+        st.write("未找到足够可靠的公开依据，建议人工进一步核实。")
 
-    cfg = get_env_ai_config()
-    if not cfg["api_key"]:
-        st.warning("未检测到 OPENAI_API_KEY。政策 AI 整理需要配置 .env 后才能使用。")
-
-    if st.button("开始结构化整理", type="primary", use_container_width=True):
-        if not policy_text or not policy_text.strip():
-            st.error("政策文本为空，请先输入或选择演示政策")
-            return
-        if not cfg["api_key"]:
-            st.error("AI API 未配置：请复制 .env.example 为 .env 并填写 OPENAI_API_KEY")
-            return
-
-        paragraphs = split_policy_paragraphs(policy_text)
-        if not paragraphs:
-            st.error("未能拆分出有效段落")
-            return
-
-        numbered = format_numbered_policy(paragraphs)
-        with st.spinner("正在调用 AI 整理政策（仅基于原文，不补充外部知识）…"):
-            try:
-                result = parse_policy_with_ai(
-                    numbered,
-                    api_key=cfg["api_key"] or "",
-                    base_url=cfg["base_url"],
-                    model=cfg["model"] or "gpt-4o-mini",
-                )
-            except Exception as exc:  # noqa: BLE001
-                st.error(f"政策整理失败：{exc}")
-                st.session_state["policy_result"] = None
-                return
-
-        st.session_state["policy_result"] = result
-        st.session_state["policy_paragraphs"] = paragraphs
-        st.session_state["policy_raw_text"] = policy_text
-        st.success("政策结构化整理完成。结果已保存到会话，可在「研发费用风险检查」中作为参考政策。")
-
-    result: Optional[PolicyStructuredResult] = st.session_state.get("policy_result")
-    paragraphs = st.session_state.get("policy_paragraphs") or []
-    if result is None:
-        st.caption("尚未生成政策整理结果。")
-        return
-
-    st.markdown("### 1. 政策基本信息")
-    c1, c2, c3 = st.columns(3)
-    c1.metric("政策名称", result.policy_name or "未提取")
-    c2.metric("税种/主题", result.tax_type or "未提取")
-    c3.metric("发布机关", result.issuing_authority or "未提取")
-    c4, c5, c6 = st.columns(3)
-    c4.write(f"**发布日期：** {result.publication_date or '未提取'}")
-    c5.write(f"**生效日期：** {result.effective_date or '未提取'}")
-    c6.write(f"**失效日期：** {result.expiry_date or '未提及'}")
-
-    st.markdown("### 2. 适用主体")
-    st.write(result.applicable_entities or "未提取")
-
-    st.markdown("### 3. 适用条件")
-    if result.eligibility_requirements:
-        for i, item in enumerate(result.eligibility_requirements, 1):
-            st.write(f"{i}. {item}")
+    st.markdown("### 四、官方口径与公开案例")
+    if memo.official_views_and_cases:
+        case_df = pd.DataFrame(
+            [
+                {
+                    "案例来源": c.case_source,
+                    "地区": c.region or "",
+                    "时间": c.time_period or "",
+                    "事实背景": c.fact_background,
+                    "处理结果": c.outcome,
+                    "相似点": c.similarity,
+                    "差异": c.difference,
+                    "是否直接约束力": c.binding_force,
+                    "来源等级": c.source_grade,
+                    "来源类别": c.source_category,
+                    "链接": c.source_url,
+                    "检索日期": c.retrieval_date,
+                    "演示语料": "是" if c.is_demo else "否",
+                }
+                for c in memo.official_views_and_cases
+            ]
+        )
+        st.dataframe(case_df, use_container_width=True)
     else:
-        st.write("未提取")
+        st.write("未检索到可引用的官方口径或公开案例，建议人工进一步核实。")
 
-    st.markdown("### 4. 所需材料")
-    if result.required_documents:
-        for i, item in enumerate(result.required_documents, 1):
-            st.write(f"{i}. {item}")
+    st.markdown("### 五、风险分析")
+    risk_df = pd.DataFrame(
+        [
+            {
+                "风险点": r.risk_point,
+                "风险等级": r.risk_level,
+                "判断依据": r.judgment_basis,
+                "建议": r.suggestion,
+            }
+            for r in memo.risk_analysis
+        ]
+    )
+    if not risk_df.empty:
+        st.dataframe(risk_df, use_container_width=True)
+
+    st.markdown("### 六、初步结论")
+    st.write(memo.preliminary_conclusion)
+    st.caption("本结论仅为风险初筛，不构成最终税务判断，需人工复核。")
+
+    st.markdown("### 七、待补充资料")
+    if memo.documents_to_supplement:
+        for i, d in enumerate(memo.documents_to_supplement, 1):
+            st.write(f"{i}. {d}")
     else:
-        st.write("未提取")
+        st.write("暂无额外待补充项（仍建议人工复核）。")
 
-    st.markdown("### 5. 申报或备案要求")
-    st.write(result.reporting_requirements or "未提取")
+    st.markdown("### 八、建议处理步骤")
+    if memo.next_steps:
+        for i, s in enumerate(memo.next_steps, 1):
+            st.write(f"{i}. {s}")
 
-    st.markdown("### 6. 潜在风险点")
-    if result.risk_points:
-        for i, item in enumerate(result.risk_points, 1):
-            st.write(f"{i}. {item}")
-    else:
-        st.write("未提取")
+    with st.expander("查看内部政策结构化摘要（系统环节，非独立用户功能）", expanded=False):
+        sp = memo.structured_policy_summary
+        if sp:
+            st.json(sp.model_dump())
+        else:
+            st.write("本次未生成内部结构化摘要（可能因 API 未配置或结构化失败）。")
 
-    st.markdown("### 7. 需要人工确认的事项")
-    st.write(result.manual_review_items or "未提取")
-    st.warning("以上 AI 整理结果均需人工复核，且仅基于用户提供的政策原文。")
-
-    st.markdown("### 8. 结论与政策原文段落对应表")
-    ref_rows = []
-    for field, refs in result.source_references.model_dump().items():
-        if refs:
-            ref_rows.append({"结论字段": field, "段落编号": "、".join(refs)})
-    if ref_rows:
-        st.dataframe(pd.DataFrame(ref_rows), use_container_width=True)
-    else:
-        st.write("未提取到来源引用")
-
-    st.markdown("### 9. 带编号的政策原文")
-    for pid, content in paragraphs:
-        st.markdown(f"**{pid}**　{content}")
-
-    st.markdown("### 下载")
+    st.markdown("### 下载研究备忘录")
     try:
-        excel_bytes = export_policy_to_excel(result, paragraphs)
-        json_bytes = export_policy_to_json(result)
-        d1, d2 = st.columns(2)
-        d1.download_button(
-            "下载结构化结果 Excel",
-            data=excel_bytes,
-            file_name="policy_structured.xlsx",
+        xbytes = export_research_memo_excel(memo)
+        jbytes = export_research_memo_json(memo)
+        c1, c2 = st.columns(2)
+        c1.download_button(
+            "下载 Excel 备忘录",
+            data=xbytes,
+            file_name="tax_research_memo.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True,
         )
-        d2.download_button(
-            "下载结构化结果 JSON",
-            data=json_bytes,
-            file_name="policy_structured.json",
+        c2.download_button(
+            "下载 JSON 备忘录",
+            data=jbytes,
+            file_name="tax_research_memo.json",
             mime="application/json",
             use_container_width=True,
         )
@@ -269,12 +270,196 @@ def tab_policy() -> None:
         st.error(f"导出失败：{exc}")
 
 
+def tab_research() -> None:
+    st.subheader("税务问题研究")
+    st.info(SENSITIVE_HINT)
+    st.caption(
+        "流程：输入事项 → 提取事实与缺口 → 国内检索中国税收政策/案例 → "
+        "内部政策结构化 → 输出固定格式研究备忘录。"
+        "检索引擎：博查（可选）或阿里云百炼联网搜索；不使用境外搜索引擎。"
+    )
+
+    if st.button("加载演示案例", use_container_width=False):
+        try:
+            sample = load_sample_case()
+            for k, v in sample.model_dump().items():
+                st.session_state[f"case_{k}"] = v
+            st.rerun()
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"加载演示案例失败：{exc}")
+
+    for field in (
+        "basic_facts",
+        "tax_type",
+        "matter_description",
+        "occurrence_time",
+        "entity_type",
+        "region",
+        "existing_documents",
+        "question",
+    ):
+        sk = f"case_{field}"
+        if sk not in st.session_state:
+            st.session_state[sk] = ""
+
+    c1, c2 = st.columns(2)
+    with c1:
+        tax_type = st.text_input("涉及税种", key="case_tax_type")
+        occurrence_time = st.text_input("发生时间", key="case_occurrence_time")
+        entity_type = st.text_input("企业类型", key="case_entity_type")
+        region = st.text_input("所在地区", key="case_region")
+    with c2:
+        basic_facts = st.text_area("基本事实", key="case_basic_facts", height=100)
+        existing_documents = st.text_area(
+            "已取得的资料", key="case_existing_documents", height=100
+        )
+
+    matter_description = st.text_area(
+        "交易或事项描述", key="case_matter_description", height=120
+    )
+    question = st.text_area("希望解决的问题", key="case_question", height=100)
+
+    force_demo = st.checkbox(
+        "仅用内置演示语料（不联网，最快）",
+        value=True,
+        help="勾选后跳过国内联网检索，通常 20–60 秒内出结果；取消勾选会更慢（百炼联网搜索）。",
+    )
+    fast_mode = st.checkbox(
+        "快速模式（推荐）",
+        value=True,
+        help="规则提取事实 + 跳过单独结构化 AI 调用，只保留 1 次大模型生成备忘录。",
+    )
+    if not force_demo:
+        st.info(
+            "将启用国内联网检索（博查优先，否则百炼联网搜索）。"
+            "联网搜索通常是最慢的一步，可能需要几十秒到两分钟。"
+        )
+
+    cfg = get_env_ai_config()
+    render_ai_budget_caption()
+    if not cfg["api_key"]:
+        st.warning(
+            "未检测到 OPENAI_API_KEY / DASHSCOPE_API_KEY。仍可运行规则化事实提取与演示检索，"
+            "但 AI 深度分析与内部结构化会降级。"
+        )
+    else:
+        st.caption(
+            f"当前模型：{cfg.get('model')}｜"
+            "国内检索优先税务总局/财政部等公开来源，结果需人工复核。"
+        )
+
+    if st.button("测试 Qwen API 连通性", use_container_width=False):
+        if not cfg["api_key"]:
+            st.error("未配置 API Key")
+        else:
+            try:
+                from openai import OpenAI
+                from ai_budget import guard_before_call, register_ai_call, handle_ai_exception
+
+                guard_before_call()
+                client = OpenAI(
+                    api_key=cfg["api_key"],
+                    base_url=cfg["base_url"],
+                    timeout=30.0,
+                )
+                with st.spinner("正在请求 Qwen…"):
+                    resp = client.chat.completions.create(
+                        model=cfg["model"] or "qwen3.7-plus",
+                        messages=[{"role": "user", "content": "只回复：连通成功"}],
+                        max_tokens=20,
+                    )
+                register_ai_call()
+                text = (resp.choices[0].message.content or "").strip()
+                st.success(f"API 调用成功：{text}")
+            except Exception as exc:  # noqa: BLE001
+                from ai_budget import handle_ai_exception
+
+                handle_ai_exception(exc)
+                st.error(
+                    "API 调用失败。请核对：1) 是否为阿里云百炼 Key；"
+                    "2) Base URL 是否匹配；3) 模型名是否为 qwen3.7-plus。"
+                    f" 错误：{exc}"
+                )
+
+    if st.button("生成税务研究备忘录", type="primary", use_container_width=True):
+        case = TaxCaseInput(
+            basic_facts=basic_facts.strip(),
+            tax_type=tax_type.strip(),
+            matter_description=matter_description.strip(),
+            occurrence_time=occurrence_time.strip(),
+            entity_type=entity_type.strip(),
+            region=region.strip(),
+            existing_documents=existing_documents.strip(),
+            question=question.strip(),
+        )
+        if not any(
+            [
+                case.matter_description,
+                case.question,
+                case.basic_facts,
+                case.tax_type,
+            ]
+        ):
+            st.error("请至少填写税种、事项描述、基本事实或希望解决的问题。")
+            return
+
+        st.session_state["case_form"] = case.model_dump()
+        status = st.empty()
+
+        def _progress(msg: str) -> None:
+            status.info(msg)
+
+        try:
+            with st.spinner("正在生成研究备忘录…"):
+                gaps, memo, hits = run_tax_research(
+                    case,
+                    api_key=cfg["api_key"] or "",
+                    base_url=cfg["base_url"],
+                    model=cfg["model"] or "qwen3.7-plus",
+                    force_demo_search=force_demo,
+                    fast_mode=fast_mode,
+                    progress_callback=_progress,
+                )
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"研究流程失败：{exc}")
+            return
+
+        status.empty()
+        # 先展示信息不足提示（再展示完整备忘录）
+        st.markdown("### 研究前：信息完整性提示")
+        st.warning(gaps.insufficient_info_notice)
+        gap_df = pd.DataFrame(
+            [
+                {
+                    "事项": f.item,
+                    "已知情况": f.known_status,
+                    "是否需补充": "是" if f.need_supplement else "否",
+                }
+                for f in gaps.key_facts
+            ]
+        )
+        st.dataframe(gap_df, use_container_width=True)
+
+        bridge = memo_to_policy_bridge(memo)
+        st.session_state["fact_gaps"] = gaps
+        st.session_state["research_memo"] = memo
+        st.session_state["search_hits"] = hits
+        st.session_state["policy_result"] = bridge
+        st.success("研究备忘录已生成，并已同步到「费用明细风险检查」作为参考研究。")
+
+    memo: Optional[TaxResearchMemo] = st.session_state.get("research_memo")
+    if memo is not None:
+        _render_research_memo(memo)
+    else:
+        st.caption("尚未生成研究备忘录。可点击「加载演示案例」后生成。")
+
+
 def merge_ai_and_policy(
     results: List[ExpenseRiskResult],
     ai_map: Dict[int, Any],
     policy: Optional[PolicyStructuredResult],
 ) -> None:
-    """将 AI 分析与政策上下文合并进规则结果。"""
+    """将 AI 分析与政策/研究上下文合并进规则结果。"""
     for r in results:
         ai = ai_map.get(r.row_index)
         if ai is not None:
@@ -283,7 +468,6 @@ def merge_ai_and_policy(
             r.ai_suggested_documents = list(ai.suggested_documents)
             r.review_required = True
             r.policy_references = list(ai.policy_reference or [])
-            # AI 风险等级映射（仅提示，不替代规则）
             relevance_to_level = {
                 "low": "高",
                 "medium": "中",
@@ -303,9 +487,8 @@ def merge_ai_and_policy(
             r.policy_required_documents = list(policy.required_documents)
             if policy.risk_points and not r.policy_risk_hints:
                 r.policy_risk_hints.append(
-                    "参考政策提示：请结合政策风险点核对费用与研发活动关联性，建议人工复核。"
+                    "参考研究提示：请结合研究备忘录中的风险点与材料要求核对，建议人工复核。"
                 )
-            # 若 AI 未给出引用，附上材料相关引用供人工对照
             if not r.policy_references:
                 refs = list(policy.source_references.required_documents) + list(
                     policy.source_references.risk_points
@@ -314,16 +497,17 @@ def merge_ai_and_policy(
 
 
 def tab_expense() -> None:
-    st.subheader("研发费用风险检查")
+    st.subheader("费用明细风险检查")
     st.info(SENSITIVE_HINT)
 
+    memo: Optional[TaxResearchMemo] = st.session_state.get("research_memo")
     policy: Optional[PolicyStructuredResult] = st.session_state.get("policy_result")
-    if policy and policy.policy_name:
-        st.success(f"当前参考政策：{policy.policy_name}")
-    elif policy:
-        st.success("当前参考政策：已整理（名称未提取）")
+    if memo and memo.matter_summary:
+        st.success(f"当前参考研究：{memo.matter_summary}")
+    elif policy and policy.policy_name:
+        st.success(f"当前参考研究：{policy.policy_name}")
     else:
-        st.caption("当前未关联参考政策。固定规则检查仍可独立运行。")
+        st.caption("当前未关联参考研究。固定规则检查仍可独立运行。")
 
     uploaded = st.file_uploader(
         "上传费用明细（Excel 或 CSV）",
@@ -342,7 +526,6 @@ def tab_expense() -> None:
     run = st.button("开始风险检查", type="primary", use_container_width=True)
 
     if not run:
-        # 若会话中已有结果，继续展示
         if st.session_state.get("expense_result_df") is not None:
             _render_expense_results()
         return
@@ -391,6 +574,7 @@ def tab_expense() -> None:
                     ai_map = batch_analyze_expenses(
                         rows,
                         policy=policy,
+                        research_memo=memo,
                         api_key=cfg["api_key"] or "",
                         base_url=cfg["base_url"],
                         model=cfg["model"] or "gpt-4o-mini",
@@ -408,7 +592,6 @@ def tab_expense() -> None:
     result_df = build_result_dataframe(df, risk_results)
     metrics = compute_metrics(result_df)
 
-    # 总体整改建议
     risk_summary = (
         f"总记录{metrics['总记录数']}，高风险{metrics['高风险记录数']}，"
         f"中风险{metrics['中风险记录数']}，提示{metrics['提示记录数']}，"
@@ -471,7 +654,9 @@ def _render_expense_results() -> None:
     if sel_review != "全部":
         filtered = filtered[filtered["是否需要人工复核"] == sel_review]
     if sel_type != "全部":
-        filtered = filtered[filtered["风险类型"].fillna("").str.contains(sel_type, regex=False)]
+        filtered = filtered[
+            filtered["风险类型"].fillna("").str.contains(sel_type, regex=False)
+        ]
 
     st.markdown("### 结果表格")
     display_cols = [
@@ -579,19 +764,21 @@ def _render_expense_results() -> None:
 
 def main() -> None:
     st.set_page_config(
-        page_title="AI 辅助税收政策整理与研发费用风险检查器",
+        page_title="AI税务研究与风险分析助手",
         page_icon="📋",
         layout="wide",
     )
     init_session_state()
 
-    st.title("AI 辅助税收政策整理与研发费用风险检查器")
-    st.caption("求职作品展示 · 最小可用版本（MVP）· 数据仅在当前会话处理，不落库")
+    st.title("AI税务研究与风险分析助手")
+    st.caption(
+        "求职作品展示 · MVP · 税务问题研究 + 费用明细风险检查 · 数据仅会话处理，不落库"
+    )
 
-    tab1, tab2 = st.tabs(["税收政策整理", "研发费用风险检查"])
+    tab1, tab2 = st.tabs(["税务问题研究", "费用明细风险检查"])
     with tab1:
         try:
-            tab_policy()
+            tab_research()
         except Exception as exc:  # noqa: BLE001
             st.error(f"页面发生错误：{exc}")
     with tab2:

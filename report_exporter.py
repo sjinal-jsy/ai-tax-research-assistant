@@ -5,12 +5,90 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from io import BytesIO
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
-from models import PolicyStructuredResult
+from models import PolicyStructuredResult, TaxResearchMemo
 from rules import RULE_DESCRIPTIONS
+
+
+def export_research_memo_json(memo: TaxResearchMemo) -> bytes:
+    """导出研究备忘录 JSON。"""
+    text = json.dumps(memo.model_dump(), ensure_ascii=False, indent=2)
+    return text.encode("utf-8")
+
+
+def export_research_memo_excel(memo: TaxResearchMemo) -> bytes:
+    """导出研究备忘录 Excel（多工作表）。"""
+    summary = pd.DataFrame(
+        [
+            {"项目": "事项摘要", "内容": memo.matter_summary},
+            {"项目": "信息不足提示", "内容": memo.insufficient_info_notice},
+            {"项目": "初步结论", "内容": memo.preliminary_conclusion},
+            {"项目": "检索日期", "内容": memo.retrieval_date},
+            {"项目": "检索说明", "内容": memo.search_note},
+            {
+                "项目": "是否使用演示语料",
+                "内容": "是" if memo.used_demo_corpus else "否",
+            },
+            {"项目": "检索关键词", "内容": "；".join(memo.search_keywords)},
+            {
+                "项目": "免责声明",
+                "内容": (
+                    "本工具仅用于政策检索、公开案例整理和税务风险初步分析，"
+                    "不构成纳税申报、法律意见或专业税务建议。"
+                ),
+            },
+        ]
+    )
+    facts = pd.DataFrame(
+        [
+            {
+                "事项": f.item,
+                "已知情况": f.known_status,
+                "是否需补充": "是" if f.need_supplement else "否",
+            }
+            for f in memo.key_facts
+        ]
+    )
+    policies = pd.DataFrame([p.model_dump() for p in memo.applicable_policies])
+    cases = pd.DataFrame([c.model_dump() for c in memo.official_views_and_cases])
+    risks = pd.DataFrame([r.model_dump() for r in memo.risk_analysis])
+    docs = pd.DataFrame(
+        {
+            "序号": list(range(1, len(memo.documents_to_supplement) + 1)),
+            "待补充资料": memo.documents_to_supplement,
+        }
+    )
+    steps = pd.DataFrame(
+        {
+            "序号": list(range(1, len(memo.next_steps) + 1)),
+            "建议处理步骤": memo.next_steps,
+        }
+    )
+
+    buffer = BytesIO()
+    try:
+        with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+            summary.to_excel(writer, sheet_name="概览与结论", index=False)
+            facts.to_excel(writer, sheet_name="关键事实", index=False)
+            if policies.empty:
+                policies = pd.DataFrame(
+                    [{"说明": "未找到可绑定检索来源的政策条目，建议人工核实"}]
+                )
+            policies.to_excel(writer, sheet_name="适用政策", index=False)
+            if cases.empty:
+                cases = pd.DataFrame(
+                    [{"说明": "未找到可绑定检索来源的口径/案例，建议人工核实"}]
+                )
+            cases.to_excel(writer, sheet_name="口径与案例", index=False)
+            risks.to_excel(writer, sheet_name="风险分析", index=False)
+            docs.to_excel(writer, sheet_name="待补充资料", index=False)
+            steps.to_excel(writer, sheet_name="建议步骤", index=False)
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"导出 Excel 失败：{exc}") from exc
+    return buffer.getvalue()
 
 
 def export_policy_to_json(policy: PolicyStructuredResult) -> bytes:
@@ -260,7 +338,7 @@ def export_risk_report_excel(
         )
     else:
         policy_summary = pd.DataFrame(
-            [{"项目": "参考政策", "内容": "本次检查未关联政策整理结果"}]
+            [{"项目": "参考研究/政策", "内容": "本次检查未关联税务研究备忘录"}]
         )
 
     buffer = BytesIO()
